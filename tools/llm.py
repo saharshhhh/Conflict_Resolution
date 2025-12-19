@@ -19,7 +19,7 @@ def gemini_flash(prompt: str, retries=3, cooldown=5):
         except Exception as e:
             print(f"[Gemini Error] {e}")
             if attempt < retries - 1:
-                print("⏳ Cooling down...")
+                print("Cooling down...")
                 time.sleep(cooldown)
             else:
                 return "Gemini unavailable due to quota or model error."
