@@ -4,12 +4,23 @@ const workletCode = `
 class PCMProcessor extends AudioWorkletProcessor {
   process(inputs, outputs, parameters) {
     const input = inputs[0];
-    if (input.length > 0) {
-      const float32Data = input[0];
-      // Send raw Float32 data to the main thread
-      this.port.postMessage(float32Data);
+    if (input && input.length > 0) {
+      const outputChannel = input[0];
+      
+      // If multiple channels, mix them down to mono
+      if (input.length > 1) {
+        for (let i = 0; i < outputChannel.length; i++) {
+          let sum = 0;
+          for (let ch = 0; ch < input.length; ch++) {
+            sum += input[ch][i];
+          }
+          outputChannel[i] = sum / input.length;
+        }
+      }
+      
+      this.port.postMessage(outputChannel);
     }
-    return true; // Keep processor alive
+    return true; 
   }
 }
 registerProcessor('pcm-processor', PCMProcessor);
@@ -37,6 +48,12 @@ const useAudioStream = (url) => {
                     sampleRate: 16000,
                 });
 
+                // FORCE RESUME just in case
+                if (audioContextRef.current.state === 'suspended') {
+                    await audioContextRef.current.resume();
+                    console.log("🔊 AudioContext resumed");
+                }
+
                 // C. Load the Worklet (from Blob)
                 const blob = new Blob([workletCode], { type: "application/javascript" });
                 const workletUrl = URL.createObjectURL(blob);
@@ -44,22 +61,43 @@ const useAudioStream = (url) => {
                 await audioContextRef.current.audioWorklet.addModule(workletUrl);
 
                 // D. Create the Source & Worklet Node
-                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    audio: true
+                });
+
+                const track = stream.getAudioTracks()[0];
+                console.log(`🎤 Using Microphone: ${track.label}`);
+                console.log(`🎤 Mic Status: ${track.readyState}, Enabled: ${track.enabled}`);
+                console.log(`🎚️ AudioContext SampleRate: ${audioContextRef.current.sampleRate}`);
+
                 sourceRef.current = audioContextRef.current.createMediaStreamSource(stream);
 
                 workletNodeRef.current = new AudioWorkletNode(audioContextRef.current, 'pcm-processor');
+
+                // Connect: Source -> Worklet -> Destination
+                sourceRef.current.connect(workletNodeRef.current);
+                workletNodeRef.current.connect(audioContextRef.current.destination);
 
                 // E. Handle data from the AudioWorklet
                 workletNodeRef.current.port.onmessage = (event) => {
                     if (wsRef.current?.readyState === WebSocket.OPEN) {
                         // event.data is the Float32Array
-                        wsRef.current.send(event.data.buffer);
+                        const float32Data = event.data;
+
+                        // Debug: Check if data is silent
+                        // Sample every ~50th chunk to avoid spamming console
+                        if (Math.random() < 0.02) {
+                            let sum = 0;
+                            // Check first 50 samples
+                            for (let i = 0; i < 50 && i < float32Data.length; i++) sum += Math.abs(float32Data[i]);
+                            console.log(`🎤 Client Mic Level (first 50 sum): ${sum.toFixed(4)}`);
+                        }
+
+                        wsRef.current.send(float32Data.buffer);
                     }
                 };
 
-                // F. Connect graph: Source -> Worklet -> Destination (Dest is silent but required to keep clock running)
-                sourceRef.current.connect(workletNodeRef.current);
-                workletNodeRef.current.connect(audioContextRef.current.destination);
+                // F. Connections already made above (Source -> Gain -> Worklet -> Dest)
             };
 
             wsRef.current.onmessage = (event) => {
@@ -98,12 +136,31 @@ const useAudioStream = (url) => {
         setIsConnected(false);
     };
 
+    // DEBUG: Send a synthetic beep
+    const sendTestTone = () => {
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+        console.log("🔔 Sending Test Tone...");
+
+        // Generate 1 second of 440Hz sine wave
+        const sampleRate = 16000;
+        const duration = 1.0;
+        const bufferSize = sampleRate * duration;
+        const buffer = new Float32Array(bufferSize);
+
+        for (let i = 0; i < bufferSize; i++) {
+            // Sine wave at 440Hz
+            buffer[i] = Math.sin(2 * Math.PI * 440 * i / sampleRate) * 0.5;
+        }
+
+        wsRef.current.send(buffer.buffer);
+    };
+
     // Cleanup on unmount
     useEffect(() => {
         return () => stopStream();
     }, []);
 
-    return { isConnected, startStream, stopStream, lastMessage };
+    return { isConnected, startStream, stopStream, lastMessage, sendTestTone };
 };
 
 export default function HarmonyDashboard() {
@@ -119,31 +176,42 @@ export default function HarmonyDashboard() {
     const videoRecorderRef = useRef(null);
     const videoStreamRef = useRef(null);
     const videoChunksRef = useRef([]);
+    const lastAutoSosRef = useRef(0);
 
     // Audio WebSocket hook
-    const { isConnected, startStream, stopStream, lastMessage } = useAudioStream('ws://localhost:8000/ws/stream');
+    const { isConnected, startStream, stopStream, lastMessage, sendTestTone } = useAudioStream('ws://localhost:8000/ws/stream');
 
     // Handle WebSocket messages from backend
+    // Handle WebSocket messages & Auto-SOS Logic
     useEffect(() => {
         if (lastMessage) {
             console.log("🔄 Processing message:", lastMessage);
 
-            // Update Risk/Tension Meter
+            // 1. Update Risk/Tension Meter
             if (lastMessage.risk_score !== undefined) {
-                setTensionLevel(Math.round(lastMessage.risk_score));
+                const currentScore = Math.round(lastMessage.risk_score);
+                setTensionLevel(currentScore);
+
+                // --- AUTOMATED SOS LOGIC ---
+                // Trigger if Risk > 40 (0.4) AND Cooldown > 60 seconds
+                if (currentScore > 20) {
+                    const now = Date.now();
+                    const COOLDOWN = 60000; // 60 Seconds
+
+                    if (now - lastAutoSosRef.current > COOLDOWN) {
+                        console.warn(`🔥 Risk ${currentScore}% exceeds threshold. Sending Auto-SOS.`);
+                        lastAutoSosRef.current = now; // Reset cooldown
+                        sendSOSAlert(true); // Call with isAuto = true
+                    }
+                }
             }
 
-            // Update sentiment chart
+            // 2. Update sentiment chart
             if (lastMessage.sentiment_data !== undefined) {
                 setSentimentData(prev => [...prev.slice(-9), lastMessage.sentiment_data]);
             }
 
-            // Handle transcript
-            if (lastMessage.transcript) {
-                console.log("📝 Transcript:", lastMessage.transcript);
-            }
-
-            // Handle AI Intervention
+            // 3. Handle Transcript & Interventions
             if (lastMessage.intervention) {
                 const intervention = lastMessage.intervention;
                 setAiMessages(prev => [...prev, {
@@ -152,7 +220,7 @@ export default function HarmonyDashboard() {
                     text: intervention.message,
                     sentiment: intervention.decision === 'INTERVENE' ? 'Alert' : 'Neutral',
                     color: intervention.decision === 'INTERVENE' ? 'red' : 'teal'
-                }].slice(-10)); // Keep last 10 messages
+                }].slice(-10));
             }
         }
     }, [lastMessage]);
@@ -164,6 +232,15 @@ export default function HarmonyDashboard() {
                 setSessionTime(prev => prev + 1);
             }, 1000);
             return () => clearInterval(interval);
+        }
+    }, [recordingMode]);
+
+    // Ensure video plays when switching to video mode
+    useEffect(() => {
+        if (recordingMode === 'video' && videoRef.current && videoStreamRef.current) {
+            console.log("📺 Attaching video stream to element");
+            videoRef.current.srcObject = videoStreamRef.current;
+            videoRef.current.play().catch(e => console.error('Video play error:', e));
         }
     }, [recordingMode]);
 
@@ -189,42 +266,18 @@ export default function HarmonyDashboard() {
     // Start Video Recording (with audio)
     const startVideoRecording = async () => {
         try {
-            // Start audio WebSocket stream first
+            // Start audio WebSocket stream first (same as audio-only)
             await startStream();
 
-            // Start video recording
+            // Start video recording for visual playback only
             const stream = await navigator.mediaDevices.getUserMedia({
                 video: true,
                 audio: false // Audio handled by WebSocket
             });
 
             videoStreamRef.current = stream;
-            if (videoRef.current) {
-                videoRef.current.srcObject = stream;
-            }
-
-            const mediaRecorder = new MediaRecorder(stream, {
-                mimeType: 'video/webm;codecs=vp8'
-            });
-
-            videoRecorderRef.current = mediaRecorder;
-            videoChunksRef.current = [];
-
-            mediaRecorder.ondataavailable = (e) => {
-                if (e.data.size > 0) {
-                    videoChunksRef.current.push(e.data);
-
-                    // Send chunks every 3 seconds
-                    if (videoChunksRef.current.length >= 3) {
-                        sendVideoToBackend(new Blob(videoChunksRef.current, { type: 'video/webm' }));
-                        videoChunksRef.current = [];
-                    }
-                }
-            };
-
-            mediaRecorder.start(1000); // Capture every second
             setRecordingMode('video');
-            console.log("📹 Video recording started");
+            console.log("📹 Video playback started (audio processing via WebSocket)");
         } catch (err) {
             console.error("Error starting video:", err);
             alert('Could not access camera. Please grant permissions.');
@@ -280,26 +333,66 @@ export default function HarmonyDashboard() {
     };
 
     // Send SOS alert
-    const sendSOSAlert = async () => {
-        try {
-            const response = await fetch('http://localhost:8000/api/sos-alert', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    sessionId: '8291',
-                    location: 'User Location',
-                    timestamp: Date.now(),
-                    urgency: 'HIGH'
-                })
-            });
-
-            if (response.ok) {
-                alert('🚨 SOS Alert sent to nearby authorities!');
-            }
-        } catch (error) {
-            console.error('Error sending SOS:', error);
-            alert('Failed to send SOS alert');
+    // Modified SOS Alert function
+    const sendSOSAlert = async (isAuto = false) => {
+        // 1. Check if Geolocation is supported
+        if (!navigator.geolocation) {
+            console.error("Geolocation is not supported");
+            return;
         }
+
+        // 2. ONLY ask for confirmation if it is a MANUAL click
+        if (!isAuto) {
+            const confirmSOS = window.confirm("🚨 ARE YOU SURE? This will send your real location to authorities.");
+            if (!confirmSOS) return;
+        }
+
+        console.log(isAuto ? "🤖 Automated SOS Triggered" : "🚨 Manual SOS Triggered");
+
+        navigator.geolocation.getCurrentPosition(async (position) => {
+            const { latitude, longitude } = position.coords;
+
+            try {
+                const response = await fetch('http://localhost:8000/api/sos-alert', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        sessionId: '8291',
+                        latitude: latitude,
+                        longitude: longitude,
+                        timestamp: Date.now(),
+                        urgency: 'CRITICAL',
+                        service_needed: 'Emergency Intervention'
+                    })
+                });
+
+                const result = await response.json();
+
+                if (response.ok && result.sms_sent) {
+                    // Only show alert popup for manual clicks to avoid freezing the UI during auto-mode
+                    if (!isAuto) alert(`✅ SOS SENT!\n\nLocation: ${latitude}, ${longitude}\nSMS sent.`);
+
+                    // Log to the AI chat interface for visual confirmation
+                    setAiMessages(prev => [...prev, {
+                        speaker: 'SYSTEM',
+                        time: new Date().toLocaleTimeString(),
+                        text: isAuto ? `🚨 HIGH RISK (${tensionLevel}%) DETECTED. AUTO-SOS SENT.` : `🚨 MANUAL SOS SENT.`,
+                        sentiment: 'CRITICAL',
+                        color: 'red'
+                    }]);
+                }
+
+            } catch (error) {
+                console.error('Error sending SOS:', error);
+            }
+
+        }, (error) => {
+            console.error("Geolocation error:", error);
+        }, {
+            enableHighAccuracy: true,
+            timeout: 5000,
+            maximumAge: 0
+        });
     };
 
     // Export report
@@ -403,6 +496,13 @@ export default function HarmonyDashboard() {
                                         </span>
                                     )}
                                 </div>
+                                <button
+                                    onClick={sendTestTone}
+                                    disabled={!isConnected}
+                                    className="text-xs bg-blue-500 text-white px-2 py-1 rounded hover:bg-blue-600 disabled:opacity-50"
+                                >
+                                    🔔 Test Tone
+                                </button>
                             </div>
 
                             <div className="relative aspect-video bg-slate-900 rounded-xl overflow-hidden mb-3">
