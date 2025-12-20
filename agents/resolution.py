@@ -1,11 +1,12 @@
+# resolution.py
 from tools.llm import gemini_flash
 
-def resolution_agent(context):
+def resolution_agent(context: dict):
     prompt = f"""
-    Generate a short, neutral, preventive message
-    to cool down the conversation without blaming anyone.
+Generate a short, calm, neutral message
+to reduce tension without blaming anyone.
 
-    Context:
-    {context}
-    """
+Context:
+{context}
+"""
     return gemini_flash(prompt)

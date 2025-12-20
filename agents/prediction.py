@@ -1,6 +1,6 @@
 from tools.llm import gemini_flash
 
-def conflict_prediction_agent(reasoning_output):
+def conflict_prediction_agent(reasoning_output: str):
     prompt = f"""
     Based on the analysis below, estimate the likelihood
     of conflict escalation in the next 1–2 minutes.
