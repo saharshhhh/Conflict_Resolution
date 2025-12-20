@@ -10,3 +10,6 @@ fastapi
 uvicorn
 websockets
 requests
+moviepy
+soundfile
+python-multipart

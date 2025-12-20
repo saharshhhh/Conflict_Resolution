@@ -21,10 +21,11 @@ def extract_emotion(audio, sr=16000):
 
 def perception_agent(state: dict):
     audio = state["audio"]
+    max_samples = state.get("max_samples", MAX_SAMPLES)
 
     # 🔥 HARD SAFETY CLIP
-    if audio.shape[0] > MAX_SAMPLES:
-        audio = audio[:MAX_SAMPLES]
+    if max_samples and audio.shape[0] > max_samples:
+        audio = audio[:max_samples]
 
     segments, _ = whisper.transcribe(
         audio,
