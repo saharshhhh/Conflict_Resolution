@@ -1,0 +1,12 @@
+langgraph 
+langchain
+chromadb
+faster-whisper
+pyannote.audio
+librosa
+sounddevice
+numpy
+fastapi
+uvicorn
+websockets
+requests
