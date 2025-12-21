@@ -639,11 +639,11 @@ export default function HarmonyDashboard() {
                             <div className="grid grid-cols-3 gap-2 text-xs text-center">
                                 <div>
                                     <div className="text-slate-500 dark:text-slate-400">THRESHOLD</div>
-                                    <div className="font-bold">55%</div>
+                                    <div className="font-bold">30%</div>
                                 </div>
                                 <div>
                                     <div className="text-slate-500 dark:text-slate-400">CURRENT</div>
-                                    <div className={`font-bold ${tensionLevel > 55 ? 'text-red-500' : 'text-green-500'}`}>
+                                    <div className={`font-bold ${tensionLevel > 30 ? 'text-red-500' : 'text-green-500'}`}>
                                         {tensionLevel}%
                                     </div>
                                 </div>
