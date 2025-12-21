@@ -7,7 +7,6 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 # 1. Validation: Fail fast if the key is missing
 api_key = os.getenv("GOOGLE_API_KEY")
-print(api_key)
 if not api_key:
     raise ValueError("❌ GOOGLE_API_KEY not found in environment variables.")
 
