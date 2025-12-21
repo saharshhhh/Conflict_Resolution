@@ -1,8 +1,14 @@
-from faster_whisper import WhisperModel
+from google.cloud import speech
 import librosa
 import numpy as np
+import os
 
-whisper = WhisperModel("base", compute_type="int8")
+try:
+    speech_client = speech.SpeechClient()
+    print(" Google Cloud Speech Client initialized.")
+except Exception as e:
+    print(f" Failed to init Google Cloud Speech: {e}")
+    speech_client = None
 
 MAX_SAMPLES = 16000 * 5  # 5 seconds max
 
@@ -26,13 +32,34 @@ def perception_agent(state: dict):
     if audio.shape[0] > MAX_SAMPLES:
         audio = audio[:MAX_SAMPLES]
 
-    segments, _ = whisper.transcribe(
-        audio,
-        language="en",
-        vad_filter=True
-    )
+    text = ""
+    
+    if speech_client:
+        try:
+            # Convert Float32 (-1.0 to 1.0) -> Int16 (-32768 to 32767)
+            audio_int16 = (audio * 32767).astype(np.int16)
+            audio_bytes = audio_int16.tobytes()
 
-    text = " ".join([s.text for s in segments]).strip()
+            audio_recognition = speech.RecognitionAudio(content=audio_bytes)
+            config = speech.RecognitionConfig(
+                encoding=speech.RecognitionConfig.AudioEncoding.LINEAR16,
+                sample_rate_hertz=16000,
+                language_code="en-US",
+            )
+
+            response = speech_client.recognize(config=config, audio=audio_recognition)
+
+            for result in response.results:
+                text += result.alternatives[0].transcript + " "
+            
+            text = text.strip()
+            
+        except Exception as e:
+            print(f" STT Error: {e}")
+    else:
+        print(" STT Skipped: No Google Cloud Speech Client available")
+
+    emotion = extract_emotion(audio)
 
     emotion = extract_emotion(audio)
 

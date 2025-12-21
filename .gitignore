@@ -10,3 +10,5 @@ node_modules/
 .DS_Store
 .vscode/
 .idea/
+*.json
+scripts/credentials.json

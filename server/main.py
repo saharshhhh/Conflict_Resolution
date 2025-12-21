@@ -10,8 +10,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import sys
 import os
+from dotenv import load_dotenv
+from twilio.rest import Client
+
+load_dotenv()
 
 # --- PATH SETUP ---
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
+TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER") # Your Twilio number
+MY_REAL_NUMBER = "+917702444000"
+print(TWILIO_PHONE_NUMBER)
+
 current_dir = os.path.dirname(os.path.abspath(__file__))
 scripts_path = os.path.join(current_dir, "scripts")
 
@@ -65,7 +75,7 @@ async def websocket_endpoint(websocket: WebSocket):
     SAMPLE_RATE = 16000
     BYTES_PER_SAMPLE = 4 # Float32 is 4 bytes
     BUFFER_THRESHOLD = CHUNK_DURATION * SAMPLE_RATE * BYTES_PER_SAMPLE
-    RISK_THRESHOLD = 0.4
+    RISK_THRESHOLD = 0.3
     LLM_COOLDOWN_SECONDS = 120
     audio_buffer = bytearray() 
 
@@ -96,7 +106,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     text = perception.get("text", "")
                     
                     if text.strip():
-                        print(f"🧠 Perception: {text[:50]}... (Energy: {emotion.get('energy_mean', 0):.2f})")
+                        print(f"🧠 Perception: {text} (Energy: {emotion.get('energy_mean', 0):.2f})")
+                    else:
+                        print(f"🎤 Audio received (Energy: {emotion.get('energy_mean', 0):.2f}) - No speech detected")
 
                     # 4. Estimate Risk
                     risk_score = risk_estimator.update_and_score(emotion)
@@ -127,7 +139,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         
                         # If intervention is decided
                         if decision == "INTERVENE":
-                            context = result.get("context", {})
+                            context = result # Pass the full state as context
                             resolution_msg = resolution_agent(context)
                             
                             response_payload["intervention"] = {
@@ -169,13 +181,49 @@ async def analyze_video(
         "newMessage": None
     })
 
-# --- SOS ALERT ENDPOINT ---
+def send_real_sms(message_body):
+    try:
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        message = client.messages.create(
+            body=message_body,
+            from_=TWILIO_PHONE_NUMBER,
+            to=MY_REAL_NUMBER
+        )
+        print(f"✅ SMS Sent! SID: {message.sid}")
+        return True
+    except Exception as e:
+        print(f"❌ SMS Failed: {e}")
+        return False
+
 @app.post("/api/sos-alert")
 async def sos_alert(data: dict):
     print(f"🚨 SOS ALERT RECEIVED: {data}")
+    
+    # 1. Extract Precise Data
+    lat = data.get('latitude')
+    long = data.get('longitude')
+    urgency = data.get('urgency', 'HIGH')
+    session_id = data.get('sessionId')
+    
+    # 2. Create Google Maps Link
+    maps_link = "Unknown Location"
+    if lat and long:
+        maps_link = f"https://www.google.com/maps?q={lat},{long}"
+
+    # 3. Format the SMS Message
+    sms_body = (
+        f"🆘 Urgency: {urgency}\n"
+        f"📍 Location: {maps_link}\n"
+        f"Immediate assistance required."
+    )
+
+    # 4. Send Real SMS
+    sms_status = send_real_sms(sms_body)
+
     return JSONResponse({
-        "status": "alert_sent",
-        "sessionId": data.get('sessionId'),
+        "status": "alert_sent" if sms_status else "alert_failed_locally",
+        "sms_sent": sms_status,
+        "location": maps_link,
         "timestamp": time.time()
     })
 
