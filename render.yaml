@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: harmony-mediator-backend
+    env: python
+    region: oregon
+    plan: free
+    buildCommand: "pip install -r server/requirements.txt"
+    startCommand: "uvicorn server.main:app --host 0.0.0.0 --port $PORT"
+    envVars:
+      - key: TWILIO_ACCOUNT_SID
+        fromSecret: true
+      - key: TWILIO_AUTH_TOKEN
+        fromSecret: true
+      - key: TWILIO_PHONE_NUMBER
+        fromSecret: true
+      - key: MY_REAL_NUMBER
+        fromSecret: true
+      - key: PYTHON_VERSION
+        value: 3.11.5
