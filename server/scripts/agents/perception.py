@@ -1,14 +1,37 @@
 from google.cloud import speech
+from google.oauth2 import service_account  # <--- NEW IMPORT
 import librosa
 import numpy as np
 import os
-
+import json  # <--- NEW IMPORT
+from dotenv import load_dotenv
+load_dotenv()
+# --- INITIALIZATION START ---
 try:
-    speech_client = speech.SpeechClient()
-    print(" Google Cloud Speech Client initialized.")
+    # 1. Get the JSON string from the environment variable
+    #    (Make sure you name the variable 'GOOGLE_CREDENTIALS_JSON' in Render/Vercel)
+    google_creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+
+    if google_creds_json:
+        # 2. Parse the string into a Python dictionary
+        creds_dict = json.loads(google_creds_json)
+        
+        # 3. Create a Credentials object from the dictionary
+        credentials = service_account.Credentials.from_service_account_info(creds_dict)
+        
+        # 4. Pass credentials explicitly to the client
+        speech_client = speech.SpeechClient(credentials=credentials)
+        print("✅ Google Cloud Speech Client initialized from JSON string.")
+    else:
+        # Fallback: Try default file-based auth if the JSON string is missing
+        print("⚠️ GOOGLE_CREDENTIALS_JSON not found. Attempting default file auth...")
+        speech_client = speech.SpeechClient()
+        print("✅ Google Cloud Speech Client initialized (Default File Auth).")
+
 except Exception as e:
-    print(f" Failed to init Google Cloud Speech: {e}")
+    print(f"❌ Failed to init Google Cloud Speech: {e}")
     speech_client = None
+# --- INITIALIZATION END ---
 
 MAX_SAMPLES = 16000 * 5  # 5 seconds max
 
