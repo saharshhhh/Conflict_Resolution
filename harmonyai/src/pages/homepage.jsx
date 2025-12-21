@@ -179,7 +179,7 @@ export default function HarmonyDashboard() {
     const lastAutoSosRef = useRef(0);
 
     // Audio WebSocket hook
-    const { isConnected, startStream, stopStream, lastMessage, sendTestTone } = useAudioStream('ws://localhost:8000/ws/stream');
+    const { isConnected, startStream, stopStream, lastMessage, sendTestTone } = useAudioStream('wss://saharshhhh-conflict-resolution.hf.space/ws/stream');
 
     // Handle WebSocket messages from backend
     // Handle WebSocket messages & Auto-SOS Logic
@@ -194,7 +194,7 @@ export default function HarmonyDashboard() {
 
                 // --- AUTOMATED SOS LOGIC ---
                 // Trigger if Risk > 40 (0.4) AND Cooldown > 60 seconds
-                if (currentScore > 20) {
+                if (currentScore > 30) {
                     const now = Date.now();
                     const COOLDOWN = 60000; // 60 Seconds
 
@@ -317,7 +317,7 @@ export default function HarmonyDashboard() {
 
         try {
             console.log("📤 Sending video chunk:", blob.size, "bytes");
-            const response = await fetch('http://localhost:8000/api/analyze-video', {
+            const response = await fetch('https://saharshhhh-conflict-resolution.hf.space/api/analyze-video', {
                 method: 'POST',
                 body: formData
             });
@@ -353,7 +353,7 @@ export default function HarmonyDashboard() {
             const { latitude, longitude } = position.coords;
 
             try {
-                const response = await fetch('http://localhost:8000/api/sos-alert', {
+                const response = await fetch('https://saharshhhh-conflict-resolution.hf.space/api/sos-alert', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
