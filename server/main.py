@@ -20,7 +20,6 @@ TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER") # Your Twilio number
 MY_REAL_NUMBER = "+917702444000"
-print(TWILIO_PHONE_NUMBER)
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 scripts_path = os.path.join(current_dir, "scripts")
