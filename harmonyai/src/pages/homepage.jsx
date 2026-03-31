@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
 
 const workletCode = `
 class PCMProcessor extends AudioWorkletProcessor {
@@ -42,6 +44,10 @@ const useAudioStream = (url) => {
             wsRef.current.onopen = async () => {
                 setIsConnected(true);
                 console.log("✅ WebSocket Connected");
+
+                // Send token for authentication
+                const token = localStorage.getItem('token');
+                wsRef.current.send(token);
 
                 // B. Init Audio Context (16kHz for Whisper)
                 audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)({
@@ -170,6 +176,25 @@ export default function HarmonyDashboard() {
     const [tensionLevel, setTensionLevel] = useState(0);
     const [sentimentData, setSentimentData] = useState([65, 58, 72, 68, 75, 70, 68, 72, 76, 74]);
     const [aiMessages, setAiMessages] = useState([]);
+    const [userData, setUserData] = useState(null);
+    const navigate = useNavigate();
+
+    useEffect(() => {
+        const fetchUser = async () => {
+            try {
+                const token = localStorage.getItem('token');
+                const response = await axios.get('http://localhost:8000/api/users/me', {
+                    headers: { Authorization: `Bearer ${token}` }
+                });
+                setUserData(response.data);
+            } catch (err) {
+                console.error("Error fetching user:", err);
+                localStorage.removeItem('token');
+                navigate('/login');
+            }
+        };
+        fetchUser();
+    }, []);
 
     // Video refs
     const videoRef = useRef(null);
@@ -179,7 +204,7 @@ export default function HarmonyDashboard() {
     const lastAutoSosRef = useRef(0);
 
     // Audio WebSocket hook
-    const { isConnected, startStream, stopStream, lastMessage, sendTestTone } = useAudioStream('wss://saharshhhh-conflict-resolution.hf.space/ws/stream');
+    const { isConnected, startStream, stopStream, lastMessage, sendTestTone } = useAudioStream('ws://localhost:8000/ws/stream');
 
     // Handle WebSocket messages from backend
     // Handle WebSocket messages & Auto-SOS Logic
@@ -212,6 +237,11 @@ export default function HarmonyDashboard() {
             }
 
             // 3. Handle Transcript & Interventions
+            if (lastMessage.type === 'error') {
+                 alert(lastMessage.message);
+                 stopRecording();
+            }
+
             if (lastMessage.intervention) {
                 const intervention = lastMessage.intervention;
                 setAiMessages(prev => [...prev, {
@@ -311,14 +341,16 @@ export default function HarmonyDashboard() {
     // Send video chunks to backend
     const sendVideoToBackend = async (blob) => {
         const formData = new FormData();
+        const token = localStorage.getItem('token');
         formData.append('video', blob);
         formData.append('sessionId', '8291');
         formData.append('timestamp', Date.now().toString());
 
         try {
             console.log("📤 Sending video chunk:", blob.size, "bytes");
-            const response = await fetch('https://saharshhhh-conflict-resolution.hf.space/api/analyze-video', {
+            const response = await fetch('http://localhost:8000/api/analyze-video', {
                 method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}` },
                 body: formData
             });
 
@@ -353,9 +385,13 @@ export default function HarmonyDashboard() {
             const { latitude, longitude } = position.coords;
 
             try {
-                const response = await fetch('https://saharshhhh-conflict-resolution.hf.space/api/sos-alert', {
+                const token = localStorage.getItem('token');
+                const response = await fetch('http://localhost:8000/api/sos-alert', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
                     body: JSON.stringify({
                         sessionId: '8291',
                         latitude: latitude,
@@ -437,7 +473,7 @@ export default function HarmonyDashboard() {
                             <div className="flex items-center gap-2">
                                 <span className={`inline-flex size-2 rounded-full ${isConnected ? 'bg-green-500' : 'bg-slate-400'} animate-pulse`} />
                                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                                    Session #8291 • {recordingMode ? `${recordingMode.toUpperCase()} Active` : 'Idle'}
+                                    {userData ? `${userData.username} • ${userData.credits} Credits` : 'Loading...'}
                                 </span>
                             </div>
                         </div>
@@ -460,6 +496,15 @@ export default function HarmonyDashboard() {
                     </div>
 
                     <div className="flex items-center gap-2">
+                        <button
+                            onClick={() => {
+                                localStorage.removeItem('token');
+                                navigate('/login');
+                            }}
+                            className="hidden sm:flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 font-medium transition-colors"
+                        >
+                            Logout
+                        </button>
                         <button
                             onClick={sendSOSAlert}
                             className="hidden sm:flex items-center gap-2 px-4 py-2 rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium transition-colors shadow-lg"
