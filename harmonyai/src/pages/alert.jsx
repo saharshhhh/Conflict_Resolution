@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 export default function AlertOverlay() {
+    const navigate = useNavigate();
     const [physicalRisk, setPhysicalRisk] = useState(false);
     const [showOverlay, setShowOverlay] = useState(true);
 
@@ -61,7 +63,13 @@ export default function AlertOverlay() {
                         </nav>
                     </div>
 
-                    <div className="flex items-center gap-3 cursor-pointer px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg transition-colors">
+                    <div
+                        onClick={() => {
+                            localStorage.removeItem('token');
+                            navigate('/login');
+                        }}
+                        className="flex items-center gap-3 cursor-pointer px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg transition-colors"
+                    >
                         <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
                             <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z" />
                         </svg>

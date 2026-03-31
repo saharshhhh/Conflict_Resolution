@@ -4,21 +4,23 @@ import time
 import uuid
 import numpy as np
 import soundfile as sf
-import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from flask import Flask, request, jsonify, g
+from flask_cors import CORS
+from flask_sock import Sock
+from flask_sqlalchemy import SQLAlchemy
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 import sys
 import os
 from dotenv import load_dotenv
 from twilio.rest import Client
+from passlib.context import CryptContext
 
 load_dotenv()
 
 # --- PATH SETUP ---
 TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
-TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER") # Your Twilio number
+TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 MY_REAL_NUMBER = "+917702444000"
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -26,10 +28,6 @@ scripts_path = os.path.join(current_dir, "scripts")
 
 if scripts_path not in sys.path:
     sys.path.insert(0, scripts_path)
-
-# Debug: Verify paths
-print(f"📂 Execution Path: {current_dir}")
-print(f"📂 Scripts Path Added: {scripts_path}")
 
 try:
     from agents.perception import perception_agent
@@ -40,141 +38,186 @@ try:
     print("✅ Google GenAI SDK found.")
 except ImportError as e:
     print(f"\n❌ IMPORT ERROR: {e}")
-    print(f"Current sys.path: {sys.path}")
     sys.exit(1)
 
-# --- FASTAPI APP SETUP ---
-app = FastAPI(title="Harmony Mediator Backend")
+# --- FLASK APP SETUP ---
+app = Flask(__name__)
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///./sql_app.db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['JWT_SECRET_KEY'] = os.getenv("JWT_SECRET_KEY", "your-secret-key-for-development")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+CORS(app)
+sock = Sock(app)
+db = SQLAlchemy(app)
+jwt = JWTManager(app)
 
-@app.get("/")
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+# --- DATABASE MODELS ---
+class User(db.Model):
+    __tablename__ = "users"
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(80), unique=True, nullable=False)
+    hashed_password = db.Column(db.String(120), nullable=False)
+    credits = db.Column(db.Integer, default=100)
+
+with app.app_context():
+    db.create_all()
+
+# --- AUTH ROUTES ---
+@app.route("/api/auth/signup", methods=["POST"])
+def signup():
+    data = request.get_json()
+    username = data.get("username")
+    password = data.get("password")
+
+    if User.query.filter_by(username=username).first():
+        return jsonify({"detail": "Username already registered"}), 400
+
+    hashed_password = pwd_context.hash(password)
+    new_user = User(username=username, hashed_password=hashed_password)
+    db.session.add(new_user)
+    db.session.commit()
+    return jsonify({"username": new_user.username, "credits": new_user.credits})
+
+@app.route("/api/auth/login", methods=["POST"])
+def login():
+    if request.is_json:
+        data = request.get_json()
+        username = data.get("username")
+        password = data.get("password")
+    else:
+        username = request.form.get("username")
+        password = request.form.get("password")
+
+    user = User.query.filter_by(username=username).first()
+    if not user or not pwd_context.verify(password, user.hashed_password):
+        return jsonify({"detail": "Incorrect username or password"}), 401
+
+    access_token = create_access_token(identity=username)
+    return jsonify({"access_token": access_token, "token_type": "bearer"})
+
+@app.route("/api/users/me", methods=["GET"])
+@jwt_required()
+def read_users_me():
+    username = get_jwt_identity()
+    user = User.query.filter_by(username=username).first()
+    return jsonify({"username": user.username, "credits": user.credits})
+
+@app.route("/")
 def health_check():
-    return {"status": "active", "system": "Harmony Mediator", "version": "1.0"}
+    return jsonify({"status": "active", "system": "Harmony Mediator", "version": "1.0"})
 
 # --- AUDIO WEBSOCKET ENDPOINT ---
-@app.websocket("/ws/stream")
-async def websocket_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    print(f"✅ Client Connected: {websocket.client}")
+@sock.route("/ws/stream")
+def websocket_endpoint(ws):
+    print(f"✅ Client Connected via Sock")
 
-    # --- SESSION STATE ---
-    risk_estimator = RiskEstimator()
-    last_llm_call_time = 0
-    session_id = str(uuid.uuid4())
+    with app.app_context():
+        # Receive token for auth
+        token = ws.receive()
+        from flask_jwt_extended import decode_token
+        try:
+            decoded_token = decode_token(token)
+            username = decoded_token['sub']
+        except Exception:
+            ws.close()
+            return
 
-    # 3 Seconds of audio at 16kHz float32
-    CHUNK_DURATION = 3 
-    SAMPLE_RATE = 16000
-    BYTES_PER_SAMPLE = 4 # Float32 is 4 bytes
-    BUFFER_THRESHOLD = CHUNK_DURATION * SAMPLE_RATE * BYTES_PER_SAMPLE
-    RISK_THRESHOLD = 0.3
-    LLM_COOLDOWN_SECONDS = 120
-    audio_buffer = bytearray() 
+        current_user = User.query.filter_by(username=username).first()
+        if not current_user:
+            ws.close()
+            return
 
-    try:
-        while True:
-            # A. Receive tiny continuous packets from Frontend
-            chunk = await websocket.receive_bytes()
-            
-            # B. Accumulate them in our buffer
-            audio_buffer.extend(chunk)
+        print(f"✅ Client Authenticated: {current_user.username}")
 
-            # C. CHECK: Do we have enough data yet? (e.g., 3 seconds)
-            if len(audio_buffer) >= BUFFER_THRESHOLD:
-                print(f"📦 Processing {len(audio_buffer)} bytes buffer...") # Optional debug
+        risk_estimator = RiskEstimator()
+        last_llm_call_time = 0
 
-                # --- START PROCESSING ---
-                try:
-                    # 1. Convert the accumulated buffer to Numpy
-                    data = np.frombuffer(audio_buffer, dtype=np.float32)
-                    
-                    # 2. CLEAR the buffer immediately for the next phrase
-                    # (Resetting this here ensures we don't process old audio)
-                    audio_buffer = bytearray() 
+        CHUNK_DURATION = 3
+        SAMPLE_RATE = 16000
+        BYTES_PER_SAMPLE = 4
+        BUFFER_THRESHOLD = CHUNK_DURATION * SAMPLE_RATE * BYTES_PER_SAMPLE
+        RISK_THRESHOLD = 0.3
+        LLM_COOLDOWN_SECONDS = 120
+        audio_buffer = bytearray()
 
-                    # 3. Run Perception Agent
-                    perception = perception_agent({"audio": data})
-                    emotion = perception.get("emotion", {})
-                    text = perception.get("text", "")
-                    
-                    if text.strip():
-                        print(f"🧠 Perception: {text} (Energy: {emotion.get('energy_mean', 0):.2f})")
-                    else:
-                        print(f"🎤 Audio received (Energy: {emotion.get('energy_mean', 0):.2f}) - No speech detected")
+        try:
+            while True:
+                chunk = ws.receive()
+                if not chunk: break
 
-                    # 4. Estimate Risk
-                    risk_score = risk_estimator.update_and_score(emotion)
-                    print(f"⚠️ Risk Score: {risk_score:.2f}")
+                audio_buffer.extend(chunk)
 
-                    # 5. Prepare Response Payload
-                    response_payload = {
-                        "type": "analysis",
-                        "risk_score": round(risk_score * 100, 1),
-                        "transcript": text,
-                        "sentiment_data": round(emotion.get("energy_mean", 0) * 100, 1)
-                    }
+                if len(audio_buffer) >= BUFFER_THRESHOLD:
+                    if current_user.credits <= 0:
+                        ws.send(json.dumps({"type": "error", "message": "Insufficient credits"}))
+                        audio_buffer = bytearray()
+                        continue
 
-                    # 6. Conditional Logic: Invoke Agentic Graph (LLM)
-                    now = time.time()
-                    if risk_score > RISK_THRESHOLD and (now - last_llm_call_time > LLM_COOLDOWN_SECONDS):
-                        print(f"🚨 High Risk ({risk_score:.2f}) -> Invoking AI Agents")
-                        last_llm_call_time = now
+                    current_user.credits -= 1
+                    db.session.commit()
 
-                        # Run the LangGraph
-                        result = agentic_graph.invoke({
-                            "audio": data,
-                            "perception": perception
-                        })
-                        print(f"🤖 Result: {result}")
+                    try:
+                        data = np.frombuffer(audio_buffer, dtype=np.float32)
+                        audio_buffer = bytearray()
 
-                        decision = result.get("decision")
+                        perception = perception_agent({"audio": data})
+                        emotion = perception.get("emotion", {})
+                        text = perception.get("text", "")
                         
-                        # If intervention is decided
-                        if decision == "INTERVENE":
-                            context = result # Pass the full state as context
-                            resolution_msg = resolution_agent(context)
-                            
-                            response_payload["intervention"] = {
-                                "message": resolution_msg,
-                                "decision": "INTERVENE",
-                                "timestamp": time.strftime("%H:%M:%S")
-                            }
-                            print(f"🤖 Intervention: {resolution_msg}")
+                        risk_score = risk_estimator.update_and_score(emotion)
 
-                    # 7. Send back to Frontend
-                    await websocket.send_json(response_payload)
-                    # print(f"📤 Sent analysis to frontend")
+                        response_payload = {
+                            "type": "analysis",
+                            "risk_score": round(risk_score * 100, 1),
+                            "transcript": text,
+                            "sentiment_data": round(emotion.get("energy_mean", 0) * 100, 1)
+                        }
 
-                except Exception as e:
-                    print(f"❌ Processing Error: {e}")
-                    # If conversion fails, clear buffer to avoid infinite error loop
-                    audio_buffer = bytearray()
+                        now = time.time()
+                        if risk_score > RISK_THRESHOLD and (now - last_llm_call_time > LLM_COOLDOWN_SECONDS):
+                            last_llm_call_time = now
+                            result = agentic_graph.invoke({"audio": data, "perception": perception})
+                            decision = result.get("decision")
 
-    except WebSocketDisconnect:
-        print("❌ Client Disconnected")
-    except Exception as e:
-        print(f"🔥 Server Error: {e}")
-        await websocket.close()
+                            if decision == "INTERVENE":
+                                resolution_msg = resolution_agent(result)
+                                response_payload["intervention"] = {
+                                    "message": resolution_msg,
+                                    "decision": "INTERVENE",
+                                    "timestamp": time.strftime("%H:%M:%S")
+                                }
+
+                        ws.send(json.dumps(response_payload))
+
+                    except Exception as e:
+                        print(f"❌ Processing Error: {e}")
+                        audio_buffer = bytearray()
+        except Exception as e:
+            print(f"🔥 Server Error: {e}")
 
 # --- VIDEO ENDPOINT ---
-@app.post("/api/analyze-video")
-async def analyze_video(
-    video: UploadFile = File(...), 
-    sessionId: str = Form(...),
-    timestamp: str = Form(...)
-):
-    print(f"📹 Received video chunk: {video.filename}, {video.size} bytes")
-    # Dummy response for now
-    return JSONResponse({
+@app.route("/api/analyze-video", methods=["POST"])
+@jwt_required()
+def analyze_video():
+    username = get_jwt_identity()
+    user = User.query.filter_by(username=username).first()
+
+    if user.credits <= 0:
+         return jsonify({"detail": "Insufficient credits"}), 402
+
+    user.credits -= 1
+    db.session.commit()
+
+    video = request.files.get('video')
+    session_id = request.form.get('sessionId')
+    timestamp = request.form.get('timestamp')
+
+    print(f"📹 Received video chunk: {video.filename if video else 'N/A'}, {session_id}")
+    return jsonify({
         "status": "processed",
-        "sessionId": sessionId,
+        "sessionId": session_id,
         "timestamp": timestamp,
         "tensionLevel": 45, 
         "newMessage": None
@@ -188,38 +231,24 @@ def send_real_sms(message_body):
             from_=TWILIO_PHONE_NUMBER,
             to=MY_REAL_NUMBER
         )
-        print(f"✅ SMS Sent! SID: {message.sid}")
         return True
     except Exception as e:
         print(f"❌ SMS Failed: {e}")
         return False
 
-@app.post("/api/sos-alert")
-async def sos_alert(data: dict):
-    print(f"🚨 SOS ALERT RECEIVED: {data}")
-    
-    # 1. Extract Precise Data
+@app.route("/api/sos-alert", methods=["POST"])
+@jwt_required()
+def sos_alert():
+    data = request.get_json()
     lat = data.get('latitude')
     long = data.get('longitude')
     urgency = data.get('urgency', 'HIGH')
-    session_id = data.get('sessionId')
     
-    # 2. Create Google Maps Link
-    maps_link = "Unknown Location"
-    if lat and long:
-        maps_link = f"https://www.google.com/maps?q={lat},{long}"
-
-    # 3. Format the SMS Message
-    sms_body = (
-        f"🆘 Urgency: {urgency}\n"
-        f"📍 Location: {maps_link}\n"
-        f"Immediate assistance required."
-    )
-
-    # 4. Send Real SMS
+    maps_link = f"https://www.google.com/maps?q={lat},{long}" if lat and long else "Unknown Location"
+    sms_body = f"🆘 Urgency: {urgency}\n📍 Location: {maps_link}\nImmediate assistance required."
     sms_status = send_real_sms(sms_body)
 
-    return JSONResponse({
+    return jsonify({
         "status": "alert_sent" if sms_status else "alert_failed_locally",
         "sms_sent": sms_status,
         "location": maps_link,
@@ -227,5 +256,4 @@ async def sos_alert(data: dict):
     })
 
 if __name__ == "__main__":
-    print("🚀 Starting Harmony Mediator Backend...")
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    app.run(host="0.0.0.0", port=8000, debug=True)
